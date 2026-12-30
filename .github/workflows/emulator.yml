@@ -79,7 +79,7 @@ jobs:
           mkdir -p ~/.android; $ANDROID_HOME/platform-tools/adb keygen ~/.android/adbkey # phones with Play Store only trust known computers
           nohup $ANDROID_HOME/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > emu.log 2>&1 &
           sleep 15; cat emu.log | tail -30; pgrep -f qemu-system >/dev/null || { cat emu.log; exit 1; }
-          timeout 500 $ANDROID_HOME/platform-tools/adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 3; done' || { tail -40 emu.log; exit 1; }
+          timeout 900 $ANDROID_HOME/platform-tools/adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 3; done' || { D=$ANDROID_HOME/platform-tools/adb; $D devices -l; timeout 20 $D shell "getprop sys.boot_completed; getprop init.svc.bootanim; uptime"; grep -vE "INFO|androidboot" emu.log | tail -30; exit 1; }
           $ANDROID_HOME/platform-tools/adb shell settings put global hide_error_dialogs 1
           sleep 120
           $ANDROID_HOME/platform-tools/adb shell getprop ro.build.version.sdk
