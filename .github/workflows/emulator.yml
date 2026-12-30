@@ -76,6 +76,7 @@ jobs:
           $B/sdkmanager "$IMG" emulator platform-tools >/dev/null
           echo no | $B/avdmanager create avd -n t -k "$IMG" -d pixel_6 --force
           echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          mkdir -p ~/.android; $ANDROID_HOME/platform-tools/adb keygen ~/.android/adbkey # phones with Play Store only trust known computers
           nohup $ANDROID_HOME/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > emu.log 2>&1 &
           sleep 15; cat emu.log | tail -30; pgrep -f qemu-system >/dev/null || { cat emu.log; exit 1; }
           timeout 500 $ANDROID_HOME/platform-tools/adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 3; done' || { tail -40 emu.log; exit 1; }
