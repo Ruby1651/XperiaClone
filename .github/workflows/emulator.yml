@@ -1,0 +1,118 @@
+name: Emulator test
+
+# Started by hand only; see build.yml.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit to test
+        required: true
+      phones:
+        description: JSON list of phones
+        default: '["36","37","36 default","35 default"]'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ${{ fromJSON(inputs.phones) }}
+    env:
+      ANDROID_AVD_HOME: /home/runner/.android/avd
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Ruby1651/SongSong
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - name: Leave only 4 process slots, to test recycling them
+        if: matrix.api == '35 default'
+        run: sed -i 's/FREE_COUNT = 50/FREE_COUNT = 4/' Bcore/src/main/java/top/niunaijun/blackbox/proxy/ProxyManifest.java
+      - name: Show the lock screen in screenshots
+        if: matrix.api == '36'
+        run: sed -i '/FLAG_SECURE/d' app/src/main/java/top/niunaijun/blackboxa/view/lock/LockActivity.kt
+      - name: Read updates from this machine
+        if: matrix.api == '36 default'
+        run: sed -i -E 's#"https://(raw|github)[^"]*XperiaClone[^"]*"#"http://10.0.2.2:8000/"#' app/src/main/java/top/niunaijun/blackboxa/update/Updates.kt
+      - run: chmod +x gradlew && ./gradlew :app:assembleRelease :probe:assembleDebug -Pabi=x86_64 --no-daemon -q
+      - name: Build a newer version to update to
+        if: matrix.api == '36 default'
+        run: |
+          mkdir -p /tmp/www /tmp/keep; cp app/build/outputs/apk/release/XperiaCloneV*.apk /tmp/keep/
+          sed -i 's/versionCode = [0-9]*/versionCode = 99/; s/versionName = "[0-9]*"/versionName = "99"/' build.gradle
+          ./gradlew :app:assembleRelease -Pabi=x86_64 --no-daemon -q
+          mv app/build/outputs/apk/release/XperiaCloneV99.apk /tmp/www/; rm -f app/build/outputs/apk/release/*.apk; cp /tmp/keep/*.apk app/build/outputs/apk/release/
+          echo "{\"code\":99,\"name\":\"99\",\"notes\":\"Bản thử\",\"apk\":\"http://10.0.2.2:8000/XperiaCloneV99.apk\",\"sha256\":\"$(sha256sum /tmp/www/XperiaCloneV99.apk | cut -d' ' -f1)\"}" > /tmp/www/version.json; cat /tmp/www/version.json
+      - name: Fetch real apps
+        run: |
+          mkdir -p apks shots
+          for p in org.billthefarmer.editor org.fossify.math org.schabi.newpipe org.telegram.messenger org.videolan.vlc org.mozilla.fennec_fdroid; do
+            for v in $(curl -fsS https://f-droid.org/api/v1/packages/$p | jq '.packages[].versionCode' | head -5); do
+              curl -fsSL -o apks/$p.apk https://f-droid.org/repo/${p}_$v.apk || continue
+              L=$(unzip -l apks/$p.apk | grep -oE ' lib/[^/]+' | sort -u | tr '\n' ' ')
+              echo "$p $v:$L"
+              case "$L" in ""|*x86_64*) break;; esac
+              rm -f apks/$p.apk
+            done
+          done
+          ls -la apks
+      - name: Boot emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          B=$ANDROID_HOME/cmdline-tools/latest/bin
+          mkdir -p $ANDROID_AVD_HOME; sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup; df -h / | tail -1
+          read API KIND <<< "${{ matrix.api }}"; KIND=${KIND:-google_apis}
+          IMG=$($B/sdkmanager --list 2>/dev/null | grep -oE "system-images;android-$API(\.0)?;$KIND;x86_64" | sort -u | head -1)
+          [ -n "$IMG" ] || IMG=$($B/sdkmanager --list 2>/dev/null | grep -oE "system-images;android-$API[^ ]*;$KIND[^ ]*;x86_64" | sort -u | head -1)
+          echo "using $IMG"
+          yes | $B/sdkmanager --licenses >/dev/null || true
+          $B/sdkmanager "$IMG" emulator platform-tools >/dev/null
+          echo no | $B/avdmanager create avd -n t -k "$IMG" -d pixel_6 --force
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          nohup $ANDROID_HOME/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 4 > emu.log 2>&1 &
+          sleep 15; cat emu.log | tail -30; pgrep -f qemu-system >/dev/null || { cat emu.log; exit 1; }
+          timeout 500 $ANDROID_HOME/platform-tools/adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 3; done' || { tail -40 emu.log; exit 1; }
+          $ANDROID_HOME/platform-tools/adb shell settings put global hide_error_dialogs 1
+          sleep 120
+          $ANDROID_HOME/platform-tools/adb shell getprop ro.build.version.sdk
+      - name: Clone and open
+        run: |
+          for f in apks/*.apk; do adb install -g $f; done
+          adb install -g app/build/outputs/apk/release/XperiaCloneV*.apk
+          for f in apks/*.apk; do $(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/aapt2 dump badging $f | sed -n "s/^application-label:'\(.*\)'/\1/p" > $f.label; done
+          args=(); for f in apks/*.apk; do args+=("$(basename $f .apk)=$(cat $f.label)"); done
+          adb install -g -i com.android.vending tests/probe/build/outputs/apk/debug/probe-debug.apk
+          python3 tests/system_test.py || true
+          case "${{ matrix.api }}" in
+            "35 default") python3 tests/many_test.py 6; exit 0;;
+            "36 default") (cd /tmp/www && nohup python3 -m http.server 8000 >/dev/null 2>&1 &); python3 tests/many_test.py 9 update; exit 0;;
+          esac
+          python3 tests/probe_test.py || true
+          python3 tests/clone_smoke.py "${args[@]}"
+      - name: Screenshots as text
+        if: always()
+        run: |
+          pip install -q --break-system-packages pillow
+          python3 - <<'EOF'
+          import base64, glob, io, os
+          from PIL import Image
+          for f in sorted(glob.glob("shots/*.png")):
+              try:
+                  im = Image.open(f).convert("RGB")
+              except Exception:
+                  continue
+              im.thumbnail((540, 1200))
+              b = io.BytesIO(); im.save(b, "JPEG", quality=82)
+              print("SHOT", os.path.basename(f), base64.b64encode(b.getvalue()).decode())
+          EOF

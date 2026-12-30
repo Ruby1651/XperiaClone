@@ -1,0 +1,38 @@
+name: Build APK
+
+# Started by hand only. The source and the signing key stay in the private repository;
+# this machine reads them for one run and publishes nothing but the finished APK.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit to build
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Ruby1651/SongSong
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+      - run: chmod +x gradlew && ./gradlew :app:testReleaseUnitTest :app:assembleRelease --no-daemon -q
+      - name: Keep the APK in a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls app/build/outputs/apk/release/XperiaCloneV*.apk); V=$(basename $APK .apk | sed 's/XperiaClone//')
+          sha256sum $APK
+          gh release delete $V -R $GITHUB_REPOSITORY --yes 2>/dev/null || true
+          gh release create $V $APK -R $GITHUB_REPOSITORY --draft --title "Xperia Clone $V" --notes "Tải file APK bên dưới."
